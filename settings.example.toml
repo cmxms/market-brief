@@ -6,6 +6,9 @@
 [model]
 # Any model id your Hermes installation can reach.
 name = "deepseek/deepseek-v4.1-flash-1017"
+# Hermes inference provider that serves the model above. Always passed explicitly
+# (--provider), so an unattended run never follows the Hermes profile's default.
+provider = "openrouter"
 # Stop the writer if it has not finished after this many tool turns.
 max_turns = 40
 # Wall-clock ceiling for the compose step, in seconds.

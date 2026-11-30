@@ -4,6 +4,15 @@ Notable changes to market-brief, newest first. Format follows
 [Keep a Changelog](https://keepachangelog.com/). This project does not publish
 version numbers; entries are dated.
 
+## 2026-11-30
+
+### Fixed
+
+- **Compose now names its provider instead of inheriting the Hermes profile's default.** The compose command
+  passed a model id but no `--provider`, so when the profile's default provider changed, the same id was sent
+  to a provider that does not serve it and the scheduled brief exited 4 with nothing posted. The command now
+  always carries `--provider`, read from `[model] provider` and defaulting to `openrouter`.
+
 ## 2026-11-23
 
 ### Changed

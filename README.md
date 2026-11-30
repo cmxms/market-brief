@@ -120,8 +120,8 @@ come from public endpoints with no key.
 
 Optional. Copy `settings.example.toml` to `<runtime>/config/settings.toml`; every
 key in it is documented with its default, so a missing file changes nothing.
-Two worth setting on a fresh install: `[model] name` (which model writes the
-brief) and `[discord] test_channel_id` (where `--test` posts).
+Three worth setting on a fresh install: `[model] name` (which model writes the
+brief), `[model] provider` (the Hermes provider serving it; `openrouter` when unset, always passed explicitly so a run never follows the Hermes profile's default) and `[discord] test_channel_id` (where `--test` posts).
 
 ### Optional NQ session range (default off)
 

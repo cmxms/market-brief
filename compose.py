@@ -152,6 +152,7 @@ def run(date: str, data_md: Path, out: Path, log_path: Path,
         "--in", str(config.PROJECT),
         "-t", "web,file",
         "-m", str(model_cfg.get("name", "deepseek/deepseek-v4.1-flash-1017")),
+        "--provider", str(model_cfg.get("provider") or "openrouter"),
         "--max-turns", str(model_cfg.get("max_turns", 40)),
         "--run-budget", str(model_cfg.get("run_budget_seconds", 900)),
     ]

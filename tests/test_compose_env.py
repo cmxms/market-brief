@@ -141,7 +141,8 @@ def test_success_keeps_command_and_output_contract(composer):
     assert process.call_args.args[0] == [
         "fake-hermes", "chat", "--query-file", str(prompt_file),
         "--oneshot", "-Q", "--in", str(config.PROJECT), "-t", "web,file",
-        "-m", "deepseek/deepseek-v4.1-flash-1017", "--max-turns", "40", "--run-budget", "900",
+        "-m", "deepseek/deepseek-v4.1-flash-1017", "--provider", "openrouter",
+        "--max-turns", "40", "--run-budget", "900",
     ]
     assert process.call_args.kwargs["timeout"] == 1020
     prompt = prompt_file.read_text(encoding="utf-8")
@@ -150,6 +151,17 @@ def test_success_keeps_command_and_output_contract(composer):
     assert "compose environment: filtered" in log.read_text(encoding="utf-8")
     assert process.call_args.kwargs["check"] is False
     assert "Never silently omit a failed section" in prompt
+
+
+def test_provider_comes_from_model_settings_and_defaults_to_openrouter(composer, monkeypatch):
+    run, process, _, _ = composer
+    run()
+    cmd = process.call_args.args[0]
+    assert cmd[cmd.index("--provider") + 1] == "openrouter"
+    monkeypatch.setattr(config, "load_settings", lambda: {"model": {"provider": "custom-provider"}})
+    run()
+    cmd = process.call_args.args[0]
+    assert cmd[cmd.index("--provider") + 1] == "custom-provider"
 
 
 def test_nonzero_exit_rejects_a_stub_brief(composer):
