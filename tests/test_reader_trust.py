@@ -95,44 +95,17 @@ def test_missing_gex_view_is_named(block, missing, label):
     assert f"GEX {label} view unavailable" in G.render_md(block)
 
 
-def test_crosscheck_uses_supplied_samples_without_http_and_reports_mismatch(block):
-    samples = {"CNBC yields": {"10Y": {"last": 4.0}},
-               "Yahoo yields": {"10Y": {"last": 4.2}},
-               "CNBC volatility": {"^VIX": {"last": 20.0}},
-               "Yahoo volatility": {"^VIX": {"last": 20.1}}}
-    result = G.source_crosscheck(samples)
-    assert result["yields"]["rows"]["10Y"]["primary"] == 4.0
-    assert result["yields"]["all_match"] is False
-    block["source_crosscheck"] = result
-    assert "10Y: CNBC 4.0 vs Yahoo 4.2" in G.render_md(block)
-
-
-def test_partial_samples_do_not_refetch_missing_counterpart():
-    result = G.source_crosscheck({"CNBC yields": {"10Y": {"last": 4.0}}})
-    assert result["yields"]["n"] == 0
-    assert any(source == "Yahoo yields" for source, _ in result["failures"])
-
-
-def test_crosscheck_last_resort_fetch_is_labelled(block, monkeypatch):
-    for name in ("_cnbc_yields", "_yahoo_chart_yields", "_cnbc_vol", "_yahoo_vol"):
-        monkeypatch.setattr(G, name, lambda: {"synthetic": {"last": 1.0}})
-    block["source_crosscheck"] = G.source_crosscheck()
-    assert "not the published sample" in G.render_md(block)
-
-
-def test_gather_passes_exact_macro_samples(monkeypatch):
-    samples = {"CNBC yields": {"10Y": {"last": 4.0}}}
-    macro = {"source_samples": samples}
-    monkeypatch.setattr(G, "macro_pulse", lambda _, **kwargs: macro)
+def test_gather_records_no_source_crosscheck(monkeypatch):
+    macro = Mock(return_value={"source_samples": {"CNBC yields": {"10Y": {"last": 4.0}}}})
+    monkeypatch.setattr(G, "macro_pulse", macro)
     for name in ("event_gate", "gex_tradier"):
         monkeypatch.setattr(G, name, lambda _: {})
     for name in ("index_recap", "sector_rotation"):
         monkeypatch.setattr(G, name, dict)
     monkeypatch.setattr(G, "finnhub_news", lambda _: {})
-    crosscheck = Mock(return_value={})
-    monkeypatch.setattr(G, "source_crosscheck", crosscheck)
-    G.gather(dt.date(2026, 11, 17))
-    crosscheck.assert_called_once_with(samples)
+    block = G.gather(dt.date(2026, 11, 17))
+    macro.assert_called_once_with(dt.date(2026, 11, 17))
+    assert "source_crosscheck" not in block
 
 
 def test_macro_retains_selected_samples(monkeypatch):
@@ -173,36 +146,18 @@ def test_gex_computation_failure_is_isolated_and_named(monkeypatch, block, missi
     assert "private parse detail" not in text
 
 
-def test_eod_only_sample_does_not_trigger_live_refetch(monkeypatch):
-    monkeypatch.setattr(G, "live_yields", lambda _: {})
-    monkeypatch.setattr(G, "treasury_yields", lambda _: {
-        "source": "US Treasury par yield curve", "tenors": {"10Y": {"last": 4.0}}})
-    monkeypatch.setattr(G, "_cnbc_vol", dict)
-    monkeypatch.setattr(G, "_yahoo_vol", dict)
-    monkeypatch.setattr(G, "cboe_vol_official", dict)
-    monkeypatch.setattr(G, "pull_daily", lambda _: {"error": "synthetic unavailable"})
-    macro = G.macro_pulse(dt.date(2026, 11, 17))
-    result = G.source_crosscheck(macro["source_samples"])
-    assert result["sample_basis"] == "Gathered samples"
-    assert result["yields"]["all_match"] is None
-
-
 def test_observed_new_year_crossing_year_boundary():
     # The brief explicitly specifies Friday observance for Saturday holidays.
     assert dt.date(2027, 12, 31) in G._market_holidays(2027)
     assert G._sessions_behind(dt.date(2027, 12, 30), dt.date(2028, 1, 3)) == 0
 
 
-def test_daily_crosscheck_downloads_each_relay_once_and_checks_published_level(monkeypatch, block):
+def test_daily_gather_downloads_each_cnbc_relay_once_and_publishes_it(monkeypatch, block):
     cnbc_yields = Mock(return_value={"10Y": {"last": 4.0, "chg": 0.1,
                                            "time": "2026-11-17T06:00:00-05:00"}})
-    yahoo_yields = Mock(return_value={"10Y": {"last": 4.2, "chg": 0.1}})
     cnbc_vol = Mock(return_value={t: {"last": 20.0, "last_date": "2026-11-17",
                                     "source": "CNBC"} for t in G.VOL_TICKERS})
-    yahoo_vol = Mock(return_value={t: {"last": 20.5, "last_date": "2026-11-17",
-                                     "source": "Yahoo(intraday)"} for t in G.VOL_TICKERS})
-    for name, fetch in [("_cnbc_yields", cnbc_yields), ("_yahoo_chart_yields", yahoo_yields),
-                        ("_cnbc_vol", cnbc_vol), ("_yahoo_vol", yahoo_vol)]:
+    for name, fetch in [("_cnbc_yields", cnbc_yields), ("_cnbc_vol", cnbc_vol)]:
         monkeypatch.setattr(G, name, fetch)
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
     monkeypatch.setattr(G, "cboe_vol_official", dict)
@@ -212,10 +167,9 @@ def test_daily_crosscheck_downloads_each_relay_once_and_checks_published_level(m
         monkeypatch.setattr(G, name, dict)
     monkeypatch.setattr(G, "finnhub_news", lambda _: {})
     result = G.gather(dt.date(2026, 11, 17))
-    for fetch in (cnbc_yields, yahoo_yields, cnbc_vol, yahoo_vol):
+    for fetch in (cnbc_yields, cnbc_vol):
         fetch.assert_called_once_with()
-    macro, checked = result["macro_pulse"], result["source_crosscheck"]
-    assert checked["yields"]["rows"]["10Y"]["primary"] == macro["yields"]["tenors"]["10Y"]["last"]
-    assert checked["vol"]["rows"]["^VIX"]["primary"] == macro["^VIX"]["last"]
-    assert checked["yields"]["all_match"] is False
-    assert checked["vol"]["all_match"] is False
+    macro = result["macro_pulse"]
+    assert macro["yields"]["tenors"]["10Y"]["last"] == 4.0
+    assert macro["^VIX"]["last"] == 20.0
+    assert set(macro["source_samples"]) == {"CNBC yields", "CNBC volatility"}

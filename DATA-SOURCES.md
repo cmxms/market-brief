@@ -29,9 +29,9 @@ carries the source it came from and how old it is, so a fallback is visible rath
 |---|---|---|
 | 1 | US Treasury Daily Par Yield Curve | The authoritative one. These *are* the constant-maturity rates FRED republishes a day later |
 | 2 | FRED — DGS2/DGS5/DGS10/DGS30 | Needs `FRED_API_KEY` |
-| 3 | yfinance — ^FVX, ^TNX, ^TYX | ⚠️ **no 2Y proxy exists here** — that tenor drops if it gets this far |
 
-Tradier is deliberately **not** in this chain — it doesn't quote Treasury yield indices.
+Tradier is deliberately **not** in this chain — it doesn't quote Treasury yield indices. Yahoo is
+deliberately **not** in it either: the macro pulse does not call Yahoo at all (see §2).
 
 Returns per tenor: `last`, `prev`, `chg`. Plus `source`, `last_date`, `as_of`,
 `sessions_behind`, `stale`.
@@ -45,28 +45,32 @@ fresh data as STALE — the one warning that must never cry wolf.
 
 ## 2. Treasury yields — live
 
-`live_yields()`
+`live_yields()` · **CNBC only**
 
 | Order | Source | Note |
 |---|---|---|
 | 1 | CNBC quote webservice (US2Y/US5Y/US10Y/US30Y) | The actual cash yield |
-| 2 | Yahoo v8 chart endpoint | The CBOE yield *indices* — close but not the same instrument |
 
-## 3. Source cross-check ⚠️ don't drop this
+There is no second live source. If CNBC is unavailable the block falls back to the end-of-day
+chain in §1, labelled EOD with its own date; a tenor CNBC does not return is printed as
+unavailable with its reason. Nothing falls back to Yahoo.
 
-`source_crosscheck()` compares CNBC against Yahoo each morning and records whether they agree
-within a tolerance. **This is a data-quality gate, not decoration** — it's how a bad feed gets
-caught before it reaches the brief. Output per key: `primary`, `fallback`, `diff`, `match`.
+## 3. CNBC freshness rule
 
-It compares **the samples the brief actually published**, not a fresh download. Each relay is
-fetched once by the gathering pass and those values are handed to the check, so a feed that was good
-at 06:01 and bad at 06:00 cannot pass on a re-fetch. Only when no sample exists at all does it
-re-download, and the result is labelled "Last-resort re-fetch — not the published sample".
+Yields and VIX were once cross-checked against Yahoo, but Yahoo's quotes carry a timestamp about
+15 minutes behind CNBC's, so the check compared a live feed with a delayed one and withheld good
+numbers on fast mornings. It was removed. Instead, each CNBC quote is judged by **its own quote
+timestamp**: it is live when that timestamp is within `CNBC_LIVE_TOLERANCE` (5 minutes, a named
+constant at the top of `gather.py`) of the moment the quote was received, and otherwise — or when
+the timestamp is missing or unreadable — it is shown with its time and labelled
+**STALE / not current**. A stale quote is labelled, not withheld.
 
 ## 4. Volatility
 
-`_cnbc_vol()` → `_yahoo_vol()`. `^VIX` (30-day) and `^VIX9D` (9-day) — both needed, because the
-*relationship between them* is the term-structure read.
+`_cnbc_vol()` → Cboe official close. `^VIX` (30-day) and `^VIX9D` (9-day) — both needed, because
+the *relationship between them* is the term-structure read. The live leg is CNBC only, under the
+freshness rule in §3. If CNBC has no quote for an index, the line uses Cboe's settled close for it,
+labelled EOD with its date; with neither, the index is reported unavailable with its reasons.
 
 ⚠️ **The two legs are usually NOT from the same moment** (updated 2026-08-02). VIX publishes
 through the pre-open; **VIX9D only recomputes in RTH**, so pre-open its `last` is the prior

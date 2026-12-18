@@ -131,9 +131,10 @@ calls: it informs the reader's own regime call.
   - If you see `⚠️ legs are from DIFFERENT sessions` (Cboe unreachable, relayed fallback in
     use), say the term structure is **as of that prior close** and quote today's VIX move
     separately.
-- **Source cross-check (REQUIRED gate):** the block has a "Source cross-check (CNBC vs
-  Yahoo)" section. ✓ all match = confirmed. ⚠️ MISMATCH = **do NOT publish that number**
-  until you've verified which source is right. "Only one source" = degraded but usable.
+- **Live yields and VIX are CNBC only.** There is no second-source cross-check. Each
+  yield and VIX line carries CNBC's own quote time and is labelled live, or
+  `STALE / not current` when that time is more than 5 minutes older than the pull. Quote a
+  live value as live; quote a stale one only with its time, never as live.
 - **Hold two-sided tension.** If there's a bullish counterweight to a bearish tape (or
   vice-versa), show both. Don't write a one-note story.
 - **LENGTH CEILING — hard: ~800 words / ~5,000 chars.** Reference briefs: `2026-07-13`

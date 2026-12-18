@@ -74,19 +74,21 @@ def run(*args):
     return R.main(["--date", DATE, "--deliver-only", "--ignore-window", *args])
 
 
-def mismatch(payload):
-    payload["source_crosscheck"] = {"vol": {"rows": {"^VIX": {
-        "primary": 31.1, "fallback": 31.6, "diff": 0.5, "match": False}},
-        "all_match": False, "n": 1, "tol": 0.1}}
+VIX_UNAVAILABLE = "^VIX unavailable: CNBC volatility (HTTP 503), Cboe ^VIX (no settled level)"
 
 
-@pytest.mark.parametrize("guard,section", [("crosscheck", "## 📈"), ("gex", "## 🧭"),
+def vix_unavailable(payload):
+    """The macro pulse's ^VIX has no usable source: the claim must be quarantined."""
+    payload.setdefault("macro_pulse", {})["^VIX"] = {"error": VIX_UNAVAILABLE}
+
+
+@pytest.mark.parametrize("guard,section", [("vix", "## 📈"), ("gex", "## 🧭"),
                                          ("source", "## 🔁")])
 @pytest.mark.parametrize("route", ["production", "test", "dry"])
 def test_data_error_posts_with_claims_quarantined(isolated, monkeypatch, guard, section, route):
     path, payload, send = isolated
-    if guard == "crosscheck":
-        mismatch(payload)
+    if guard == "vix":
+        vix_unavailable(payload)
     elif guard == "gex":
         payload["gex"]["SPY"] = {"error": "missing chains"}
     else:
@@ -135,16 +137,6 @@ def render_block(payload):
     return payload
 
 
-def test_mismatched_value_is_not_plain_publishable_data(isolated):
-    _, payload, _ = isolated
-    render_block(payload)
-    mismatch(payload)
-    payload["macro_pulse"]["^VIX"] = {"last": 31.1, "chg": 3.0, "label": "VIX"}
-    text = G.render_md(payload)
-    assert "(^VIX): 31.1" not in text
-    assert "^VIX: UNVERIFIED / UNAVAILABLE — DO NOT PUBLISH — CNBC vs Yahoo disagreement" in text
-
-
 def test_source_error_is_explicitly_unpublishable(isolated):
     _, payload, _ = isolated
     render_block(payload)
@@ -162,17 +154,17 @@ def test_prompt_forbids_publishing_flagged_value():
 @pytest.mark.parametrize("claim", ["VIX 31.1", "VIX around 31", "VIX elevated", "VIX 31.6"])
 def test_disclosure_does_not_license_flagged_claim(isolated, claim):
     _, payload, _ = isolated
-    mismatch(payload)
+    vix_unavailable(payload)
     issues = V.data_issues(payload)
     start, end = V.section_bodies(BRIEF)["## 📈"]
-    text = BRIEF[:start] + "^VIX unavailable: CNBC vs Yahoo disagreement. " + claim + "\n\n" + BRIEF[end:]
+    text = BRIEF[:start] + "^VIX unavailable: CNBC volatility (HTTP 503). " + claim + "\n\n" + BRIEF[end:]
     assert "## 📈" in V.availability_errors(text, issues)
 
 
 @pytest.mark.parametrize("defect", ["stamp", "title", "footer", "order", "url", "empty", "calendar", "future", "prior"])
 def test_structural_and_provenance_failures_not_repaired(isolated, defect):
     _, payload, send = isolated
-    mismatch(payload)
+    vix_unavailable(payload)
     text = BRIEF
     expected = 5
     if defect == "stamp":
@@ -204,7 +196,7 @@ def test_structural_and_provenance_failures_not_repaired(isolated, defect):
 
 def test_multiple_sections_replaced_without_touching_other_bytes(isolated):
     _, payload, _ = isolated
-    mismatch(payload)
+    vix_unavailable(payload)
     payload["sector_rotation"] = {"error": "vendor timeout"}
     errors = V.availability_errors(BRIEF, V.data_issues(payload))
     output, records = V.quarantine(BRIEF, errors)
@@ -227,7 +219,7 @@ def test_out_of_section_gamma_claim_is_removed(isolated):
 def test_correct_disclosure_is_preserved_without_quarantine(isolated, section):
     path, payload, send = isolated
     if section == "## 📈":
-        mismatch(payload)
+        vix_unavailable(payload)
     else:
         payload["gex"]["SPY"] = {"error": "missing chains"}
     issues = V.data_issues(payload, R._data_warning(payload))
@@ -241,24 +233,12 @@ def test_correct_disclosure_is_preserved_without_quarantine(isolated, section):
 
 def test_recovered_source_attempt_does_not_quarantine(isolated):
     path, payload, send = isolated
-    payload["macro_pulse"] = {"failures": [["CNBC", "timeout"]],
-                              "^VIX": {"last": 31, "source": "Yahoo"}}
+    payload["macro_pulse"] = {"failures": [["CNBC volatility", "timeout"]],
+                              "^VIX": {"last": 31, "source": "Cboe official close", "mode": "EOD"}}
     save(isolated)
     assert run() == 0
     assert send.call_count
     assert "QUARANTINE " not in (path / f"{DATE}.log").read_text(encoding="utf-8")
-
-
-def test_yield_mismatch_withholds_move_as_well_as_level(isolated):
-    _, payload, _ = isolated
-    render_block(payload)
-    payload["source_crosscheck"] = {"yields": {"rows": {"10Y": {
-        "primary": 4.1, "fallback": 4.4, "diff": 0.3, "match": False}},
-        "all_match": False, "n": 1, "tol": 0.02}}
-    payload["macro_pulse"]["yields"] = {"tenors": {"10Y": {"last": 4.1, "chg": 0.17}}}
-    text = G.render_md(payload)
-    assert "10Y: UNVERIFIED / UNAVAILABLE — DO NOT PUBLISH" in text
-    assert "chg 0.17" not in text and "10Y: 4.1%" not in text
 
 
 def test_gex_warning_never_emits_the_rejected_view(isolated):
@@ -273,7 +253,7 @@ def test_gex_warning_never_emits_the_rejected_view(isolated):
 
 def test_leading_whitespace_and_completion_marker_survive_exactly(isolated):
     _, payload, _ = isolated
-    mismatch(payload)
+    vix_unavailable(payload)
     source = "\n " + BRIEF + "\n<!-- market-brief complete: attempt-d2 -->\n"
     output, records = V.quarantine(source, V.availability_errors(source, V.data_issues(payload)))
     record = records[0]
@@ -287,9 +267,9 @@ def test_degraded_status_without_warning_is_not_healthy(isolated):
     assert warning is not None and "missing expiry" in warning
 
 
-def test_copied_mismatched_metric_cannot_escape_section_repair(isolated):
+def test_copied_unavailable_metric_cannot_escape_section_repair(isolated):
     _, payload, send = isolated
-    mismatch(payload)
+    vix_unavailable(payload)
     save(isolated, BRIEF.replace("**TL;DR:**", "**TL;DR:** VIX around 31."))
     assert run() == 0
     assert send.call_count

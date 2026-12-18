@@ -57,9 +57,7 @@ def test_failed_section_is_visible(block, marker):
     (lambda: G._treasury_curve_rows(2026), "Treasury curve"),
     (G._fred_yields, "FRED 2Y"),
     (G._cnbc_yields, "CNBC yields"),
-    (G._yahoo_chart_yields, "Yahoo 5Y yield"),
     (G._cnbc_vol, "CNBC volatility"),
-    (G._yahoo_vol, "Yahoo ^VIX volatility"),
     (lambda: G._cboe_index("VIX"), "Cboe VIX"),
 ])
 @pytest.mark.parametrize("failure", ["timeout", "http"])
@@ -131,7 +129,7 @@ def test_bad_treasury_row_stops_run(monkeypatch, csv_text):
         G._treasury_curve_rows(2026)
 
 
-@pytest.mark.parametrize("operation", [G._cnbc_yields, G._yahoo_chart_yields, G._cnbc_vol, G._yahoo_vol])
+@pytest.mark.parametrize("operation", [G._cnbc_yields, G._cnbc_vol])
 def test_source_parse_failure_stops_run(monkeypatch, operation):
     response = httpx.Response(200, json={}, request=httpx.Request("GET", "https://example.invalid"))
     monkeypatch.setattr(httpx, "get", Mock(return_value=response))
@@ -357,33 +355,36 @@ def test_treasury_primary_failure_uses_fred(monkeypatch, failure):
 
 def test_exhausted_vol_chain_renders_every_source_failure(monkeypatch, block):
     monkeypatch.setattr(G, "_cnbc_yields", dict)
-    monkeypatch.setattr(G, "_yahoo_chart_yields", dict)
     monkeypatch.setattr(G, "_treasury_curve_rows", lambda _: [])
     monkeypatch.setattr(G, "_fred_yields", dict)
     response = httpx.Response(503, request=httpx.Request("GET", "https://example.invalid"))
     monkeypatch.setattr(httpx, "get", Mock(return_value=response))
     monkeypatch.setattr(G, "_cnbc_vol", Mock(side_effect=httpx.ReadTimeout("private detail")))
-    monkeypatch.setattr(G, "_yahoo_vol", Mock(side_effect=ValueError("private parse detail")))
-    monkeypatch.setattr(G, "pull_daily", lambda _: {"error": "empty"})
+    daily = Mock(side_effect=AssertionError("Yahoo must not be called for the macro pulse"))
+    monkeypatch.setattr(G, "pull_daily", daily)
     block["macro_pulse"] = G.macro_pulse(TODAY)
-    block["source_crosscheck"] = G.source_crosscheck()
     text = G.render_md(block)
     for marker in ["^VIX: UNAVAILABLE", "^VIX9D: UNAVAILABLE", "CNBC volatility",
-                   "timeout", "Yahoo volatility", "ValueError", "yfinance ^VIX",
-                   "empty", "Cboe VIX", "HTTP 503", "TERM STRUCTURE:",
+                   "timeout", "empty", "Cboe VIX", "HTTP 503", "TERM STRUCTURE:",
                    "VOL CURVE: UNAVAILABLE", "Treasury yields: UNAVAILABLE"]:
         assert marker in text
-    assert "private detail" not in text and "private parse detail" not in text
+    macro_text = text.split("## Macro pulse", 1)[1].split("\n## ", 1)[0]
+    assert "Yahoo" not in macro_text and "yfinance" not in macro_text
+    daily.assert_not_called()
+    assert "private detail" not in text
 
 
-def test_fred_failure_reaches_yfinance(monkeypatch):
+def test_fred_failure_does_not_reach_yfinance(monkeypatch):
     monkeypatch.setattr(G, "_treasury_curve_rows", lambda _: [])
     monkeypatch.setattr(G, "_fred_yields", Mock(side_effect=httpx.ReadTimeout("private")))
-    monkeypatch.setattr(G, "pull_daily", lambda _: {"last": 4.2, "last_date": "2026-11-16"})
+    daily = Mock(side_effect=AssertionError("Yahoo must not be called for the macro pulse"))
+    monkeypatch.setattr(G, "pull_daily", daily)
     result = G.treasury_yields(TODAY)
-    assert result["source"].startswith("yfinance")
-    assert set(result["tenors"]) == {"5Y", "10Y", "30Y"}
-    assert result["failures"][1][0] == "FRED (DGS series)"
+    daily.assert_not_called()
+    assert result["source"] == "UNAVAILABLE" and not result["tenors"]
+    assert [source for source, _ in result["failures"]] == [
+        "US Treasury par yield curve", "FRED (DGS series)"]
+    assert result["error"].startswith("Yields unavailable:")
 
 
 def test_january_prior_year_error_keeps_current_row(monkeypatch):
@@ -395,18 +396,8 @@ def test_january_prior_year_error_keeps_current_row(monkeypatch):
     assert result["failures"][0][0] == "Treasury prior year"
 
 
-def test_live_yield_fallback_retains_source_date(monkeypatch):
-    monkeypatch.setattr(G, "_cnbc_yields", Mock(side_effect=httpx.ReadTimeout("private")))
-    monkeypatch.setattr(G, "_yahoo_chart_yields", lambda: {
-        "10Y": {"last": 4.2, "chg": 0.1, "as_of": "2026-11-16T20:00:00+00:00"}})
-    result = G.live_yields(TODAY)
-    assert result["last_date"] == "2026-11-16"
-    assert result["stale"] is True
-    assert result["source"].startswith("Yahoo")
-
-
 def test_cboe_failure_uses_relayed_term_structure(monkeypatch, block):
-    monkeypatch.setattr(G, "live_yields", lambda _: {})
+    monkeypatch.setattr(G, "live_yields", lambda: {})
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
     monkeypatch.setattr(G, "_cnbc_vol", lambda: {
         "^VIX": {"last": 20.0, "chg": 1.0, "last_date": str(TODAY), "source": "CNBC"},
@@ -420,11 +411,9 @@ def test_cboe_failure_uses_relayed_term_structure(monkeypatch, block):
 
 
 def test_cboe_settled_fallback_is_not_presented_as_live(monkeypatch, block):
-    monkeypatch.setattr(G, "live_yields", lambda _: {})
+    monkeypatch.setattr(G, "live_yields", lambda: {})
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
     monkeypatch.setattr(G, "_cnbc_vol", dict)
-    monkeypatch.setattr(G, "_yahoo_vol", dict)
-    monkeypatch.setattr(G, "pull_daily", lambda _: {"error": "empty"})
     monkeypatch.setattr(G, "_cboe_index", lambda _: [("2026-11-16", 20.0)])
     block["macro_pulse"] = G.macro_pulse(TODAY)
     assert block["macro_pulse"]["^VIX"]["mode"] == "EOD"
@@ -435,10 +424,9 @@ def test_cboe_settled_fallback_is_not_presented_as_live(monkeypatch, block):
 
 @pytest.mark.parametrize("operation,source", [
     (lambda: G.treasury_yields(TODAY), "_treasury_curve_rows"),
-    (lambda: G.live_yields(TODAY), "_cnbc_yields"),
+    (lambda: G.live_yields(), "_cnbc_yields"),
     (lambda: G.macro_pulse(TODAY), "_cnbc_yields"),
     (G.cboe_vol_official, "_cboe_index"),
-    (G.source_crosscheck, "_cnbc_yields"),
 ])
 @pytest.mark.parametrize("failure", [RuntimeError("unexpected"), AssertionError("unexpected")])
 def test_chain_unexpected_exception_still_propagates(monkeypatch, operation, source, failure):
@@ -456,45 +444,31 @@ def test_treasury_http_503_reaches_fred(monkeypatch):
     assert "HTTP 503" in result["failures"][0][1]
 
 
-@pytest.mark.parametrize("stamp", [None, True, "yesterday", float("nan")])
-def test_missing_yahoo_time_is_not_replaced_by_host_clock(stamp):
-    with pytest.raises(ValueError, match="timestamp missing or invalid"):
-        G._yahoo_time({"regularMarketTime": stamp})
-
-
-@pytest.mark.parametrize("operation", [G._yahoo_chart_yields, G._yahoo_vol])
-def test_yahoo_quote_uses_source_timestamp_in_exchange_time(monkeypatch, operation):
-    stamp = G.pd.Timestamp("2026-11-17T01:00:00Z").timestamp()
-    response = httpx.Response(200, json={"chart": {"result": [{
-        "meta": {"regularMarketPrice": 20.0, "regularMarketTime": stamp},
-    }]}}, request=httpx.Request("GET", "https://example.invalid"))
-    monkeypatch.setattr(httpx, "get", Mock(return_value=response))
-    result = operation()
-    for value in result.values():
-        assert (value.get("as_of") or value["last_date"]).startswith("2026-11-16")
-
-
-def test_partial_vol_primary_uses_yahoo_for_missing_leg(monkeypatch):
-    monkeypatch.setattr(G, "live_yields", lambda _: {})
+def test_partial_vol_primary_uses_cboe_close_for_missing_leg(monkeypatch):
+    monkeypatch.setattr(G, "live_yields", lambda: {})
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
     monkeypatch.setattr(G, "_cnbc_vol", lambda: {
         "^VIX": {"last": 20.0, "last_date": str(TODAY), "source": "CNBC"}})
-    monkeypatch.setattr(G, "_yahoo_vol", lambda: {
-        "^VIX9D": {"last": 19.0, "last_date": str(TODAY), "source": "Yahoo"}})
-    monkeypatch.setattr(G, "_cboe_index", lambda _: [])
+    monkeypatch.setattr(G, "_cboe_index", lambda _: [("2026-11-16", 19.0)])
+    daily = Mock(side_effect=AssertionError("Yahoo must not be called for the macro pulse"))
+    monkeypatch.setattr(G, "pull_daily", daily)
     result = G.macro_pulse(TODAY)
     assert result["^VIX"]["source"] == "CNBC"
-    assert result["^VIX9D"]["source"] == "Yahoo"
+    assert result["^VIX9D"]["source"].startswith("Cboe official close")
+    assert result["^VIX9D"]["mode"] == "EOD"
+    assert ("CNBC ^VIX9D", "empty") in result["failures"]
+    daily.assert_not_called()
 
 
-def test_yfinance_transport_failure_reaches_cboe(monkeypatch):
-    monkeypatch.setattr(G, "live_yields", lambda _: {})
+def test_cnbc_vol_failure_reaches_cboe_without_yfinance(monkeypatch):
+    monkeypatch.setattr(G, "live_yields", lambda: {})
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
-    monkeypatch.setattr(G, "_cnbc_vol", dict)
-    monkeypatch.setattr(G, "_yahoo_vol", dict)
-    monkeypatch.setattr(G, "pull_daily", Mock(side_effect=G.YahooRequestError("private detail")))
+    monkeypatch.setattr(G, "_cnbc_vol", Mock(side_effect=httpx.ReadTimeout("private detail")))
+    daily = Mock(side_effect=AssertionError("Yahoo must not be called for the macro pulse"))
+    monkeypatch.setattr(G, "pull_daily", daily)
     monkeypatch.setattr(G, "_cboe_index", lambda _: [("2026-11-16", 20.0)])
     result = G.macro_pulse(TODAY)
+    daily.assert_not_called()
     assert result["^VIX"]["mode"] == "EOD"
     assert result["^VIX"]["last_date"] == "2026-11-16"
     assert "private detail" not in str(result)

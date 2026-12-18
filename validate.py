@@ -88,11 +88,6 @@ def data_issues(payload: dict, gex_warning: str | None = None) -> list[DataIssue
             for metric, value in block.items():
                 if isinstance(value, dict) and value.get("error"):
                     add(section, metric, value["error"])
-    for group in ("yields", "vol"):
-        crosscheck = (payload.get("source_crosscheck") or {}).get(group) or {}
-        for metric, row in (crosscheck.get("rows") or {}).items():
-            if not row.get("match"):
-                add("## 📈", metric, "CNBC vs Yahoo disagreement")
     if gex_warning:
         add("## 🧭", "Gamma read", gex_warning)
     else:

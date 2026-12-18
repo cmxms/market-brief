@@ -28,8 +28,10 @@ shaped. This file is the operating contract around it.
 ## What it pulls
 
 - **Index futures** (ES/YM/NQ/RTY) and oil.
-- **Macro pulse** — Treasury par yields, plus the VIX curve from Cboe's settled
-  closes with the VIX/VIX3M regime ratio.
+- **Macro pulse** — live Treasury yields and VIX from CNBC only (each quote is live
+  when CNBC's own timestamp is within 5 minutes of the pull, otherwise labelled
+  stale; Yahoo is not consulted), with Treasury par yields and the VIX curve from
+  Cboe's settled closes with the VIX/VIX3M regime ratio.
 - **Sector rotation** — the 11 SPDR sectors plus semis/software/growth, ranked
   against SPY.
 - **Dealer gamma (GEX)** for SPY and QQQ: near-term and full-chain views,

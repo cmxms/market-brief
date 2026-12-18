@@ -4,6 +4,12 @@ Notable changes to market-brief, newest first. Format follows
 [Keep a Changelog](https://keepachangelog.com/). This project does not publish
 version numbers; entries are dated.
 
+## 2026-12-14
+
+### Changed
+
+- **Macro pulse yields and VIX are CNBC only.** Yahoo is no longer called for them (no cross-check, no fallback); a CNBC quote is live when its own timestamp is within 5 minutes of the pull and is labelled stale otherwise, so a delayed Yahoo quote can no longer blank a live CNBC number as a "disagreement".
+
 ## 2026-11-30
 
 ### Fixed

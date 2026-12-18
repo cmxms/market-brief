@@ -240,7 +240,7 @@ def test_flag_off_render_is_byte_identical_to_original(monkeypatch, flag):
 def test_gather_soft_failures_render_one_reason(monkeypatch, reason):
     monkeypatch.setenv("MARKET_BRIEF_HAR_ENABLED", "1")
 
-    for name in ("event_gate", "index_recap", "macro_pulse", "sector_rotation", "gex_tradier", "finnhub_news", "source_crosscheck"):
+    for name in ("event_gate", "index_recap", "macro_pulse", "sector_rotation", "gex_tradier", "finnhub_news"):
         monkeypatch.setattr(G, name, lambda *a, **kw: {})
     monkeypatch.setattr(H, "forecast_range", Mock(side_effect=H.HarRangeUnavailable(reason)))
     block = G.gather(dt.date(2026, 11, 17))
@@ -252,7 +252,7 @@ def test_gather_soft_failures_render_one_reason(monkeypatch, reason):
 
 def test_gather_off_does_not_read_parquet(monkeypatch):
     monkeypatch.delenv("MARKET_BRIEF_HAR_ENABLED", raising=False)
-    for name in ("event_gate", "index_recap", "macro_pulse", "sector_rotation", "gex_tradier", "finnhub_news", "source_crosscheck"):
+    for name in ("event_gate", "index_recap", "macro_pulse", "sector_rotation", "gex_tradier", "finnhub_news"):
         monkeypatch.setattr(G, name, lambda *a, **kw: {})
     forecast = Mock(side_effect=AssertionError("flag-off must not open data"))
     monkeypatch.setattr(H, "forecast_range", forecast)
@@ -265,7 +265,7 @@ def test_enabled_gather_retains_structure_and_configuration(monkeypatch, source)
     monkeypatch.setenv("MARKET_BRIEF_HAR_ENABLED", "1")
     monkeypatch.setenv("MARKET_BRIEF_NQ_PARQUET", str(path))
 
-    for name in ("event_gate", "index_recap", "macro_pulse", "sector_rotation", "gex_tradier", "finnhub_news", "source_crosscheck"):
+    for name in ("event_gate", "index_recap", "macro_pulse", "sector_rotation", "gex_tradier", "finnhub_news"):
         monkeypatch.setattr(G, name, lambda *a, **kw: {})
     block = G.gather(target)
     estimate = block["har_range"]
@@ -285,7 +285,7 @@ def test_removed_age_override_cannot_publish_stale_data(monkeypatch, source, his
     monkeypatch.setenv("MARKET_BRIEF_HAR_ENABLED", "1")
     monkeypatch.setenv("MARKET_BRIEF_NQ_PARQUET", str(path))
     monkeypatch.setenv("MARKET_BRIEF_HAR_MAX_STALE_SESSIONS", old_override)
-    for name in ("event_gate", "index_recap", "macro_pulse", "sector_rotation", "gex_tradier", "finnhub_news", "source_crosscheck"):
+    for name in ("event_gate", "index_recap", "macro_pulse", "sector_rotation", "gex_tradier", "finnhub_news"):
         monkeypatch.setattr(G, name, lambda *a, **kw: {})
     block = G.gather(target)
     assert block["har_range"] == {"omitted": "NQ parquet is stale (1 eligible sessions missing)"}

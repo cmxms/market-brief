@@ -10,8 +10,10 @@ Division of labor (see playbook.md):
   Claude     -> themed web search, "so what" synthesis, final brief + save
 
 Sources, by freshness need:
-  - Live (yfinance): index futures (ES/YM/NQ/RTY), oil (CL=F), and the macro
-    pulse — yields (^TNX/^TYX/^FVX) + vol (^VIX/^VIX9D).
+  - Live (yfinance): index futures (ES/YM/NQ/RTY) and oil (CL=F).
+  - Live (CNBC only): the macro pulse — Treasury yields (2Y/5Y/10Y/30Y) + vol
+    (^VIX/^VIX9D), with explicitly labelled end-of-day official fallbacks
+    (US Treasury / FRED for yields, Cboe for vol).
   - Live (Tradier chain): dealer gamma (GEX) for SPY + QQQ — we own the math.
   - Local: T1 event calendar (t1_calendar.yaml).
   - News (Finnhub): general wire + theme-filtered, ranked by source quality.
@@ -120,20 +122,25 @@ GEX_FLIP_MIN_OI_SHARE = 0.98
 
 # Treasury yields: source from the US Treasury's own Daily Par Yield Curve (the
 # authoritative source — these ARE the constant-maturity rates FRED republishes a
-# day later), with FRED then yfinance as fallbacks. Tradier does NOT quote the
-# Treasury yield indices, so it is not in the chain.
+# day later), with FRED as the fallback. Tradier does NOT quote the Treasury yield
+# indices, so it is not in the chain.
 YIELD_TENORS = ["2Y", "5Y", "10Y", "30Y"]
 _TSY_COL = {"2Y": "2 Yr", "5Y": "5 Yr", "10Y": "10 Yr", "30Y": "30 Yr"}
 _FRED_SID = {"2Y": "DGS2", "5Y": "DGS5", "10Y": "DGS10", "30Y": "DGS30"}
-_YF_YIELD = {"5Y": "^FVX", "10Y": "^TNX", "30Y": "^TYX"}  # no 2Y proxy on yfinance
 
 # Vol has TWO legs, and the split matters:
-#   - CNBC/Yahoo for the LIVE pre-open tick. Cboe cannot do this (see below).
+#   - CNBC for the LIVE pre-open tick. Cboe cannot do this (see below).
 #   - Cboe's own CSVs for the OFFICIAL SETTLED close and the term structure.
-# CNBC and Yahoo both redistribute Cboe's calculation, so cross-checking them against each
-# other only confirms that two relayers agree. This is the same source chain already used for
-# yields — issuer first (US Treasury par curve), live relay second.
+# This is the same source chain already used for yields — issuer first (US Treasury par
+# curve), live relay second.
 VOL_TICKERS = {"^VIX": "VIX (30d)", "^VIX9D": "VIX9D (9d)"}
+
+# The macro pulse's live yields and vol come from CNBC alone. Yahoo is not consulted for
+# them: its quotes carry a timestamp roughly 15 minutes behind CNBC's, so comparing the two
+# set a live feed against a delayed one and blanked good numbers. A CNBC quote counts as live
+# only when CNBC's own quote timestamp is within this of the moment we received it; an older
+# (or undated) quote is still shown, labelled stale.
+CNBC_LIVE_TOLERANCE = dt.timedelta(minutes=5)
 
 # Cboe publishes each index's full daily history as a keyless CSV on its own CDN.
 # 🔴 These publish AFTER THE CLOSE, so pre-open the newest row is the PRIOR session. That is
@@ -211,11 +218,20 @@ def _unavailable(section: str, failures: list) -> str:
     return f"{section} unavailable: " + ", ".join(f"{s} ({r})" for s, r in failures)
 
 
-def _yahoo_time(meta: dict) -> str:
-    stamp = meta["regularMarketTime"]
-    if isinstance(stamp, bool) or not isinstance(stamp, (int, float)) or not np.isfinite(stamp):
-        raise ValueError("Yahoo quote timestamp missing or invalid")
-    return pd.Timestamp(stamp, unit="s", tz="UTC").tz_convert("America/New_York").isoformat()
+def _cnbc_is_live(quote_time, pulled_at) -> bool:
+    """True when CNBC's own quote timestamp is within CNBC_LIVE_TOLERANCE of the pull.
+
+    A missing or unreadable stamp on either side is not live: the quote is then shown as
+    stale rather than presented as current.
+    """
+    try:
+        quoted, pulled = pd.Timestamp(quote_time), pd.Timestamp(pulled_at)
+    except (TypeError, ValueError):
+        return False
+    if pd.isna(quoted) or pd.isna(pulled) or quoted.tzinfo is None or pulled.tzinfo is None:
+        return False
+    delta = pulled - quoted
+    return -CNBC_LIVE_TOLERANCE <= delta <= CNBC_LIVE_TOLERANCE
 
 
 def _close_series(h: pd.DataFrame) -> pd.Series:
@@ -468,7 +484,7 @@ def _fred_yields() -> dict:
 
 def treasury_yields(today: dt.date) -> dict:
     """Most-current EOD Treasury yields with a source chain:
-    US Treasury par-yield API -> FRED -> yfinance. Always carries the as-of date,
+    US Treasury par-yield API -> FRED. Always carries the as-of date,
     source, and a staleness flag."""
     failures = []
 
@@ -501,25 +517,9 @@ def treasury_yields(today: dt.date) -> dict:
                         "last_date": date.isoformat()}
         return out
 
-    def yahoo():
-        out = {}
-        for ten, sym in _YF_YIELD.items():
-            def fetch(sym=sym):
-                d = pull_daily(sym)
-                if "error" in d:
-                    return d
-                return {"last": d["last"], "prev": d.get("prev_close"),
-                        "chg": d.get("chg"),
-                        "last_date": dt.date.fromisoformat(d["last_date"]).isoformat()}
-            d = _attempt(f"yfinance {sym}", fetch, failures)
-            if d:
-                out[ten] = d
-        return out
-
     tenors, source = {}, None
     for name, fetch in [("US Treasury par yield curve", treasury),
-                        ("FRED (DGS series)", fred),
-                        ("yfinance (^TNX/^TYX/^FVX proxy)", yahoo)]:
+                        ("FRED (DGS series)", fred)]:
         tenors = _attempt(name, fetch, failures)
         if tenors:
             source = name
@@ -551,6 +551,7 @@ def _cnbc_yields() -> dict:
                               "fund": "1", "exthrs": "1", "output": "json"},
                       headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
         r.raise_for_status()
+        pulled_at = pd.Timestamp.now(tz="America/New_York").isoformat(timespec="seconds")
         out = {}
         for d in r.json()["FormattedQuoteResult"]["FormattedQuote"]:
             ten = sym_map.get(d.get("symbol"))
@@ -564,67 +565,38 @@ def _cnbc_yields() -> dict:
                 chg = round(float(d.get("change")), 3)
             except (TypeError, ValueError):
                 chg = None
-            out[ten] = {"last": round(last, 3), "chg": chg,
-                        "time": d.get("last_time"), "status": d.get("curmktstatus")}
+            out[ten] = {"last": round(last, 3), "chg": chg, "time": d.get("last_time"),
+                        "pulled_at": pulled_at, "status": d.get("curmktstatus")}
         return out
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise SourceUnavailable(f"CNBC yields unavailable: {_failure_reason(exc)}") from None
 
 
-def _yahoo_chart_yields() -> dict:
-    """LIVE-ish fallback via Yahoo's v8 chart endpoint for the CBOE yield indices.
-    No 2Y. Source timestamps are retained; expected errors permit fallback."""
-    out = {}
-    for sym, ten in [("%5EFVX", "5Y"), ("%5ETNX", "10Y"), ("%5ETYX", "30Y")]:
-        try:
-            r = httpx.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
-                          params={"range": "1d", "interval": "1m", "includePrePost": "true"},
-                          headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
-            r.raise_for_status()
-            m = r.json()["chart"]["result"][0]["meta"]
-            px = m.get("regularMarketPrice")
-            pc = m.get("chartPreviousClose") or m.get("previousClose")
-            if px is not None:
-                out[ten] = {"last": round(px, 3),
-                            "chg": round(px - pc, 3) if pc else None,
-                            "as_of": _yahoo_time(m)}
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, OverflowError) as exc:
-            raise SourceUnavailable(f"Yahoo {ten} yield unavailable: {_failure_reason(exc)}") from None
-    return out
-
-
-def live_yields(today: dt.date, *, crosscheck: bool = False) -> dict:
-    """CNBC -> Yahoo intraday; caller can use an explicitly labelled EOD fallback."""
+def live_yields() -> dict:
+    """CNBC only — no other live relay. The caller can use the explicitly labelled EOD
+    Treasury fallback when CNBC is unavailable. Each tenor is live only when CNBC's own
+    quote time is within CNBC_LIVE_TOLERANCE of the pull; otherwise it is marked stale."""
     failures = []
     c = _attempt("CNBC yields", _cnbc_yields, failures)
-    # Daily gather retains one reference download alongside the published primary.
-    y = _attempt("Yahoo yields", _yahoo_chart_yields, failures) if not c or crosscheck else {}
-    if c:
-        times = [v["time"] for v in c.values() if v.get("time")]
-        as_of = min(times) if len(times) == len(c) else None
-        as_of_date = as_of[:10] if as_of else None
-        status = next((v.get("status") for v in c.values() if v.get("status")), None)
-        return {
-            "mode": "LIVE",
-            "source": "CNBC (UST benchmark, intraday)",
-            "tenors": {t: {"last": v["last"], "chg": v["chg"]} for t, v in c.items()},
-            "as_of": as_of, "last_date": as_of_date, "market_status": status,
-            "stale": not as_of_date or as_of_date < str(today), "failures": failures,
-            "source_samples": {"CNBC yields": c, "Yahoo yields": y},
-        }
-    if y:
-        times = [v.get("as_of") for v in y.values() if v.get("as_of")]
-        as_of = min(times) if times else None
-        return {
-            "mode": "LIVE",
-            "source": "Yahoo ^TNX/^TYX/^FVX (intraday)",
-            "tenors": y, "as_of": as_of, "last_date": as_of[:10] if as_of else None,
-            "market_status": None, "stale": not as_of or as_of[:10] < str(today),
-            "failures": failures,
-            "source_samples": {"CNBC yields": c, "Yahoo yields": y},
-        }
-    return {"failures": failures, "error": _unavailable("Live yields", failures),
-            "source_samples": {"CNBC yields": c, "Yahoo yields": y}}
+    if not c:
+        return {"failures": failures, "error": _unavailable("Live yields", failures),
+                "source_samples": {"CNBC yields": c}}
+    tenors = {t: {"last": v["last"], "chg": v["chg"], "time": v.get("time"),
+                  "stale": not _cnbc_is_live(v.get("time"), v.get("pulled_at"))}
+              for t, v in c.items()}
+    missing = {t: _unavailable(t, [(f"CNBC {t}", "no quote returned")])
+               for t in YIELD_TENORS if t not in tenors}
+    times = [v["time"] for v in c.values() if v.get("time")]
+    as_of = min(times) if len(times) == len(c) else None
+    status = next((v.get("status") for v in c.values() if v.get("status")), None)
+    return {
+        "mode": "LIVE",
+        "source": "CNBC (UST benchmark, intraday)",
+        "tenors": tenors, "missing": missing,
+        "as_of": as_of, "last_date": as_of[:10] if as_of else None, "market_status": status,
+        "stale": any(v["stale"] for v in tenors.values()), "failures": failures,
+        "source_samples": {"CNBC yields": c},
+    }
 
 
 def _cnbc_vol() -> dict:
@@ -637,6 +609,7 @@ def _cnbc_vol() -> dict:
                               "fund": "1", "exthrs": "1", "output": "json"},
                       headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
         r.raise_for_status()
+        pulled_at = pd.Timestamp.now(tz="America/New_York").isoformat(timespec="seconds")
         out = {}
         for d in r.json()["FormattedQuoteResult"]["FormattedQuote"]:
             key = smap.get(d.get("symbol"))
@@ -656,33 +629,11 @@ def _cnbc_vol() -> dict:
                     chg = None
             lt = d.get("last_time") or ""
             out[key] = {"last": round(last, 2), "chg": chg, "last_date": (lt[:10] or None),
+                        "time": lt or None, "pulled_at": pulled_at,
                         "status": d.get("curmktstatus"), "source": "CNBC", "label": VOL_TICKERS[key]}
         return out
     except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
         raise SourceUnavailable(f"CNBC volatility unavailable: {_failure_reason(exc)}") from None
-
-
-def _yahoo_vol() -> dict:
-    """Fallback live-ish vol via Yahoo v8 chart, retaining the source date."""
-    out = {}
-    for sym, key in [("%5EVIX", "^VIX"), ("%5EVIX9D", "^VIX9D")]:
-        try:
-            r = httpx.get(f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}",
-                          params={"range": "5d", "interval": "1d", "includePrePost": "true"},
-                          headers={"User-Agent": "Mozilla/5.0"}, timeout=20)
-            r.raise_for_status()
-            res = r.json()["chart"]["result"][0]
-            px = res["meta"].get("regularMarketPrice")
-            closes = [c for c in (res.get("indicators", {}).get("quote", [{}])[0].get("close") or [])
-                      if c is not None]
-            prev = closes[-2] if len(closes) >= 2 else None
-            if px is not None:
-                out[key] = {"last": round(px, 2), "chg": round(px - prev, 2) if prev else None,
-                            "last_date": _yahoo_time(res["meta"])[:10],
-                            "source": "Yahoo(intraday)", "label": VOL_TICKERS[key]}
-        except (httpx.HTTPError, ValueError, KeyError, TypeError, IndexError, OverflowError) as exc:
-            raise SourceUnavailable(f"Yahoo {key} volatility unavailable: {_failure_reason(exc)}") from None
-    return out
 
 
 def _cboe_index(symbol: str, tail: int = CBOE_LOOKBACK + 5) -> list[tuple[str, float]]:
@@ -786,42 +737,6 @@ def cboe_vol_official() -> dict:
     return out
 
 
-def _compare_sources(primary: dict, fallback: dict, tol: float) -> dict:
-    """Agreement check between two {key: last} maps over their overlapping keys."""
-    rows, all_match = {}, True
-    for k in sorted(set(primary) & set(fallback)):
-        diff = round(abs(primary[k] - fallback[k]), 4)
-        match = diff <= tol
-        all_match = all_match and match
-        rows[k] = {"primary": primary[k], "fallback": fallback[k], "diff": diff, "match": match}
-    return {"rows": rows, "all_match": all_match if rows else None, "n": len(rows), "tol": tol}
-
-
-def source_crosscheck(samples: dict | None = None) -> dict:
-    """Compare retained samples; only a wholly absent set permits a labelled re-fetch."""
-    failures = []
-    sources = [("CNBC yields", _cnbc_yields), ("Yahoo yields", _yahoo_chart_yields),
-               ("CNBC volatility", _cnbc_vol), ("Yahoo volatility", _yahoo_vol)]
-    refetched = not samples or not any(samples.values())
-    samples = samples or {}
-    if refetched:
-        samples = {name: _attempt(name, fetch, failures) for name, fetch in sources}
-    else:
-        for name, _ in sources:
-            if not samples.get(name):
-                failures.append((name, "no gathered sample"))
-    cy, yy, cv, yv = (samples.get(name, {}) for name, _ in sources)
-    return {
-        "failures": failures,
-        "sample_basis": ("Last-resort re-fetch — not the published sample"
-                         if refetched else "Gathered samples"),
-        "yields": _compare_sources({k: v["last"] for k, v in cy.items()},
-                                   {k: v["last"] for k, v in yy.items()}, tol=0.03),
-        "vol": _compare_sources({k: v["last"] for k, v in cv.items()},
-                                {k: v["last"] for k, v in yv.items()}, tol=0.30),
-    }
-
-
 def _vol_term_structure(vix: dict, vix9d: dict) -> dict | None:
     """VIX9D vs VIX — but only ever as a SAME-MOMENT comparison.
 
@@ -864,9 +779,9 @@ def _vol_term_structure(vix: dict, vix9d: dict) -> dict | None:
     return ts
 
 
-def macro_pulse(today: dt.date | None = None, *, crosscheck: bool = False) -> dict:
+def macro_pulse(today: dt.date | None = None) -> dict:
     today = today or pd.Timestamp.now(tz="America/New_York").date()
-    live = live_yields(today, crosscheck=True) if crosscheck else live_yields(today)
+    live = live_yields()
     eod = treasury_yields(today)
     out = {"yields": live if live.get("tenors") else eod, "yields_eod_close": eod}
     out["source_samples"] = dict(live.get("source_samples", {}))
@@ -875,42 +790,36 @@ def macro_pulse(today: dt.date | None = None, *, crosscheck: bool = False) -> di
     out["failures"] = live.get("failures", []) + eod.get("failures", [])
     if not live.get("tenors") and not eod.get("tenors"):
         out["yields"] = {**eod, "error": _unavailable("Yields", out["failures"])}
+    # Live vol is CNBC only. Without a CNBC quote the only fallback is Cboe's own settled
+    # close, labelled EOD; with neither, the metric is unavailable with its reasons.
     vol_failures = []
     cnbc = _attempt("CNBC volatility", _cnbc_vol, vol_failures)
-    need_yahoo = any(not cnbc.get(t) for t in VOL_TICKERS)
-    yahoo = _attempt("Yahoo volatility", _yahoo_vol, vol_failures) if need_yahoo or crosscheck else {}
-    out["source_samples"].update({"CNBC volatility": cnbc, "Yahoo volatility": yahoo})
+    out["source_samples"]["CNBC volatility"] = cnbc
     official = cboe_vol_official()
     out["vol_official"] = official
-    for t, lbl in VOL_TICKERS.items():
+    for t in VOL_TICKERS:
         failures = list(vol_failures)
-        d = cnbc.get(t) or yahoo.get(t)
-        for name, values in [("CNBC", cnbc), ("Yahoo", yahoo)]:
-            if values and not values.get(t):
-                failures.append((f"{name} {t}", "empty"))
-        if not d or d.get("last") is None:
-            d = _attempt(f"yfinance {t}", lambda t=t: pull_daily(t), failures)
-            if d:
-                d = {**d, "label": lbl, "source": "yfinance(daily)", "mode": "EOD"}
-        if not d:
+        d = cnbc.get(t)
+        if d:
+            d = {**d, "stale": not _cnbc_is_live(d.get("time"), d.get("pulled_at"))}
+        else:
+            if cnbc:
+                failures.append((f"CNBC {t}", "empty"))
             level = official.get("levels", {}).get(t.lstrip("^"))
             if level:
                 d = {**level, "last_date": level["date"], "source": official["source"],
-                     "mode": "EOD"}
+                     "mode": "EOD", "stale": level["date"] < str(today)}
+                out["source_samples"].setdefault(d["source"], {})[t] = d
             else:
                 failures.extend(official.get("failures", []))
                 failures.append((f"Cboe {t}", "no settled level"))
-        if d:
-            d = {**d, "stale": not d.get("last_date") or d["last_date"] < str(today)}
-            if d.get("source") not in ("CNBC", "Yahoo(intraday)"):
-                out["source_samples"].setdefault(d["source"], {})[t] = d
         out[t] = d or {"error": _unavailable(t, failures)}
         out["failures"].extend(failures)
 
     # The term structure comes from Cboe's OWN closes when they are available: all legs are
     # from one publisher and one session, so the VIX9D-vs-VIX alignment problem below cannot
-    # arise. The CNBC/Yahoo legs stay because Cboe publishes after the close and this brief is
-    # pre-open — they carry the live move, which Cboe cannot.
+    # arise. The CNBC leg stays because Cboe publishes after the close and this brief is
+    # pre-open — it carries the live move, which Cboe cannot.
     live_ts = _vol_term_structure(out.get("^VIX") or {}, out.get("^VIX9D") or {})
 
     if official and official.get("aligned") and official.get("spread_9d_minus_30d") is not None:
@@ -943,7 +852,7 @@ def macro_pulse(today: dt.date | None = None, *, crosscheck: bool = False) -> di
             ts["vix_live_chg"] = (out.get("^VIX") or {}).get("chg")
             ts["note"] = (f"Term structure is Cboe's OFFICIAL {official['as_of']} close, all "
                           f"legs same session. VIX has since traded to {vix_live} live "
-                          f"(CNBC/Yahoo) — quote that as the live move, not as a curve leg.")
+                          f"(CNBC) — quote that as the live move, not as a curve leg.")
         # Kept for transparency: if the relayed feed disagrees with the issuer, that is worth
         # seeing rather than silently discarding.
         if live_ts:
@@ -1490,12 +1399,11 @@ def gather(today: dt.date | None = None) -> dict:
         "date": str(today),
         "event_gate": event_gate(today),
         "index_recap": index_recap(),
-        "macro_pulse": macro_pulse(today, crosscheck=True),
+        "macro_pulse": macro_pulse(today),
         "sector_rotation": sector_rotation(),
         "gex": gex_tradier(today),
         "finnhub": finnhub_news(_finnhub_key()),
     }
-    block["source_crosscheck"] = source_crosscheck(block["macro_pulse"].get("source_samples", {}))
     if os.environ.get("MARKET_BRIEF_HAR_ENABLED") == "1":
         from dataclasses import asdict
 
@@ -1547,7 +1455,6 @@ def render_md(d: dict) -> str:
     import validate
 
     issues = validate.data_issues(d)
-    bad_metrics = {i.metric for i in issues if i.reason == "CNBC vs Yahoo disagreement"}
 
     def blocked(metric, reason):
         return f"- {metric}: UNVERIFIED / UNAVAILABLE — DO NOT PUBLISH — {reason}"
@@ -1634,10 +1541,12 @@ def render_md(d: dict) -> str:
         for ten in YIELD_TENORS:
             v = y["tenors"].get(ten)
             if v:
-                if ten in bad_metrics:
-                    L.append(blocked(ten, "CNBC vs Yahoo disagreement"))
-                else:
-                    L.append(f"    {ten:>3}: {v.get('last')}%  chg {v.get('chg')}")
+                # CNBC tenors carry their own quote time and live/stale label.
+                stamp = (f"  [CNBC {v['time']}]{' STALE / not current' if v.get('stale') else ' live'}"
+                         if "time" in v else "")
+                L.append(f"    {ten:>3}: {v.get('last')}%  chg {v.get('chg')}{stamp}")
+            elif ten in (y.get("missing") or {}):
+                L.append(f"- {ten}: UNAVAILABLE — {y['missing'][ten]}")
         eod = mp.get("yields_eod_close") or {}
         if mode == "LIVE" and eod.get("tenors"):
             e10 = eod["tenors"].get("10Y", {})
@@ -1649,13 +1558,11 @@ def render_md(d: dict) -> str:
         L.append(f"  Source attempt failed: {source} ({reason})")
     for t in ["^VIX", "^VIX9D"]:
         v = mp.get(t, {})
-        if t in bad_metrics:
-            L.append(blocked(t, "CNBC vs Yahoo disagreement"))
-        elif "error" not in v:
+        if "error" not in v:
             L.append(f"- {v.get('label')} ({t}): {v.get('last')}  chg {v.get('chg')}  "
-                     f"[{v.get('last_date')}] ({v.get('source', '?')}; "
+                     f"[{v.get('time') or v.get('last_date')}] ({v.get('source', '?')}; "
                      f"{v.get('mode', 'relayed quote')})"
-                     f"{' STALE / not current' if v.get('stale') else ''}")
+                     f"{' STALE / not current' if v.get('stale') else (' live' if v.get('time') else '')}")
         else:
             L.append(f"- {t}: UNAVAILABLE — {v['error']}")
     off = mp.get("vol_official")
@@ -1680,11 +1587,9 @@ def render_md(d: dict) -> str:
             L.append(f"    {source} ({reason})")
 
     ts = mp.get("term_structure")
-    bad_vol = bad_metrics & {"^VIX", "^VIX9D"}
     failed_vol = [t for t in ("^VIX", "^VIX9D") if (mp.get(t) or {}).get("error")]
-    if bad_vol or failed_vol:
-        reason = "CNBC vs Yahoo disagreement" if bad_vol else "volatility source unavailable"
-        L.append(blocked("TERM STRUCTURE", reason))
+    if failed_vol:
+        L.append(blocked("TERM STRUCTURE", "volatility source unavailable"))
         ts = None  # Do not leak the rejected quote through a derived spread/live note.
     elif off and off.get("error") and ts and str(ts.get("source", "")).startswith("Cboe"):
         L.append(blocked("Official term structure", off["error"]))
@@ -1713,27 +1618,6 @@ def render_md(d: dict) -> str:
 
     if os.environ.get("MARKET_BRIEF_HAR_ENABLED") == "1" and "har_range" in d:
         L.append("- " + har_range_line(d["har_range"]))
-
-    cc = d.get("source_crosscheck", {})
-    if cc:
-        L.append("\n## Source cross-check (CNBC primary vs Yahoo v8 fallback)")
-        if cc.get("sample_basis", "").startswith("Last-resort"):
-            L.append(f"- {cc['sample_basis']}")
-        for source, reason in cc.get("failures", []):
-            L.append(f"- Cross-check unavailable: {source} ({reason})")
-        for grp, lbl, unit in [("yields", "Yields", "bp"), ("vol", "Vol", "pt")]:
-            c = cc.get(grp, {})
-            if not c.get("n"):
-                L.append(f"- {lbl}: only one source available — NOT cross-checked"); continue
-            scale = 100 if unit == "bp" else 1
-            maxd = max((r["diff"] for r in c["rows"].values()), default=0) * scale
-            if c["all_match"]:
-                L.append(f"- {lbl}: ✓ all {c['n']} match (max Δ {maxd:.1f}{unit}, "
-                         f"tol {c['tol']*scale:g}{unit})")
-            else:
-                bad = [f"{k}: CNBC {r['primary']} vs Yahoo {r['fallback']} (Δ{r['diff']*scale:.1f}{unit})"
-                       for k, r in c["rows"].items() if not r["match"]]
-                L.append(blocked(lbl, "CNBC vs Yahoo disagreement; rejected samples: " + "; ".join(bad)))
 
     sr = d.get("sector_rotation", {})
     if "error" in sr or not sr.get("ranked"):
