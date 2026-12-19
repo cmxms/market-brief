@@ -397,7 +397,7 @@ def test_january_prior_year_error_keeps_current_row(monkeypatch):
 
 
 def test_cboe_failure_uses_relayed_term_structure(monkeypatch, block):
-    monkeypatch.setattr(G, "live_yields", lambda: {})
+    monkeypatch.setattr(G, "live_yields", dict)
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
     monkeypatch.setattr(G, "_cnbc_vol", lambda: {
         "^VIX": {"last": 20.0, "chg": 1.0, "last_date": str(TODAY), "source": "CNBC"},
@@ -411,7 +411,7 @@ def test_cboe_failure_uses_relayed_term_structure(monkeypatch, block):
 
 
 def test_cboe_settled_fallback_is_not_presented_as_live(monkeypatch, block):
-    monkeypatch.setattr(G, "live_yields", lambda: {})
+    monkeypatch.setattr(G, "live_yields", dict)
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
     monkeypatch.setattr(G, "_cnbc_vol", dict)
     monkeypatch.setattr(G, "_cboe_index", lambda _: [("2026-11-16", 20.0)])
@@ -445,7 +445,7 @@ def test_treasury_http_503_reaches_fred(monkeypatch):
 
 
 def test_partial_vol_primary_uses_cboe_close_for_missing_leg(monkeypatch):
-    monkeypatch.setattr(G, "live_yields", lambda: {})
+    monkeypatch.setattr(G, "live_yields", dict)
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
     monkeypatch.setattr(G, "_cnbc_vol", lambda: {
         "^VIX": {"last": 20.0, "last_date": str(TODAY), "source": "CNBC"}})
@@ -461,7 +461,7 @@ def test_partial_vol_primary_uses_cboe_close_for_missing_leg(monkeypatch):
 
 
 def test_cnbc_vol_failure_reaches_cboe_without_yfinance(monkeypatch):
-    monkeypatch.setattr(G, "live_yields", lambda: {})
+    monkeypatch.setattr(G, "live_yields", dict)
     monkeypatch.setattr(G, "treasury_yields", lambda _: {})
     monkeypatch.setattr(G, "_cnbc_vol", Mock(side_effect=httpx.ReadTimeout("private detail")))
     daily = Mock(side_effect=AssertionError("Yahoo must not be called for the macro pulse"))

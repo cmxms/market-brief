@@ -60,7 +60,7 @@ def feeds(monkeypatch):
     monkeypatch.setattr(G, "cboe_vol_official", lambda: {
         "error": "Cboe curve unavailable: synthetic", "failures": [("Cboe VIX", "synthetic")]})
     yield {"stamps": stamps, "omitted": omitted, "down": down, "http": http}
-    for name, fn in yahoo.items():
+    for fn in yahoo.values():
         fn.assert_not_called()
     assert all("yahoo" not in str(c.args[0]).lower() for c in http.call_args_list)
 

@@ -10,9 +10,9 @@ from test_data_quarantine import (
     D,
     R,
     V,
-    vix_unavailable,
     run,
     save,
+    vix_unavailable,
 )
 from test_data_quarantine import isolated as base_isolated
 
